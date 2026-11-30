@@ -1,6 +1,6 @@
 //! Parsing da CLI — espelha `cli_parser.dart` + `cli_options.dart`.
 //!
-//! Comandos: `desc` (default), `test`, `init`, `doctor`, `update`, `completions`.
+//! Comandos: `desc` (default), `test`, `init`, `doctor`, `update`, `skills`, `completions`.
 //! Mantém as mesmas flags, validações e mensagens do Dart.
 
 use clap::{Parser, Subcommand};
@@ -70,6 +70,8 @@ pub enum Command {
     /// Baixa a versão mais recente e atualiza o binário instalado.
     #[command(alias = "updade")]
     Update,
+    /// Imprime a skill de operação do PRT para agentes.
+    Skills,
     /// Gera script de completions para o shell.
     Completions,
 }
@@ -97,6 +99,8 @@ pub enum CommandWithOpts {
     /// `prt update` — atualiza o binário instalado.
     #[command(alias = "updade")]
     Update,
+    /// `prt skills` — imprime a skill de operação para agentes.
+    Skills,
     /// `prt completions <shell>` — script de completions.
     Completions(CompletionsOpts),
 }
@@ -379,7 +383,7 @@ where
     if !first.starts_with('-')
         && !matches!(
             first,
-            "desc" | "test" | "init" | "doctor" | "update" | "updade" | "completions"
+            "desc" | "test" | "init" | "doctor" | "update" | "updade" | "skills" | "completions"
         )
     {
         return Vec::new(); // sinaliza comando desconhecido abaixo
@@ -404,7 +408,14 @@ fn reject_unknown_command(raw: &[String]) -> Result<()> {
         if !first.starts_with('-')
             && !matches!(
                 first,
-                "desc" | "test" | "init" | "doctor" | "update" | "updade" | "completions"
+                "desc"
+                    | "test"
+                    | "init"
+                    | "doctor"
+                    | "update"
+                    | "updade"
+                    | "skills"
+                    | "completions"
             )
         {
             return Err(AppError::cli(format!("comando desconhecido: {first}")));
@@ -650,6 +661,7 @@ fn build_options(sub: CommandWithOpts) -> Result<CliOptions> {
             ..empty_cli_options(Command::Doctor)
         }),
         CommandWithOpts::Update => Ok(empty_cli_options(Command::Update)),
+        CommandWithOpts::Skills => Ok(empty_cli_options(Command::Skills)),
         CommandWithOpts::Completions(o) => Ok(CliOptions {
             completion_shell: Some(o.shell),
             ..empty_cli_options(Command::Completions)
@@ -707,8 +719,9 @@ pub fn ensure_update_execution_mode(tty: bool, dry_run: bool) -> Result<()> {
 #[must_use]
 pub fn help_text() -> String {
     format!(
-        "prt v{VERSION}\n\nGera descrições de PR e Test Cases a partir do contexto Git.\n\nUso:\n  \
-         prt desc [opções]\n  prt test [opções]\n  prt init\n  prt doctor\n  prt update\n  prt completions <shell>\n\nOpções:\n  \
+        "prt v{VERSION}\n\nGera descrições de PR e Test Cases a partir do contexto Git.\n\n\
+         Agentes e automação: execute `prt skills` para ler o guia de operação embutido.\n\nUso:\n  \
+         prt desc [opções]\n  prt test [opções]\n  prt init\n  prt doctor\n  prt update\n  prt skills\n  prt completions <shell>\n\nOpções:\n  \
          --source <branch>       Branch de origem\n  --target <branch>       Branch de destino; pode repetir\n  \
          --base <branch>         Branch base do diff/log\n  \
          --work-item <id>        Work Item\n  --provider <nome>       codex, opencode ou openai-compatible\n  \

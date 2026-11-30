@@ -230,6 +230,18 @@ prt test --work-item 11763 --create
 O fluxo busca o Work Item pai, pode complementar o contexto com `--pr <id>`, mostra o card gerado e solicita confirmação antes de criar o Test Case. AreaPath, responsável, IterationPath e campos customizados também podem ser ajustados durante o fluxo.
 
 
+## Uso com agentes
+
+Peça ao agente para executar este comando antes de operar o PRT:
+
+```bash
+prt skills
+```
+
+O guia completo vem embutido no binário e é impresso em stdout. Para consultá-lo, basta ter o `prt` instalado, sem clonar o código-fonte, instalar uma skill no agente ou configurar o Azure. O comando aparece em `prt --help`.
+
+O guia cobre rascunhos, publicação, recuperação de falhas parciais e uso sem terminal. Para operar sobre PRs e Test Cases, execute os comandos no clone do projeto de destino.
+
 ## Uso sem terminal (scripts e bots)
 
 Sem TTY (stdout em pipe) o `prt` não abre a TUI. Por padrão ele só gera o conteúdo e imprime; para também criar no Azure DevOps é preciso confirmar com `--yes`, já que não há revisão interativa.

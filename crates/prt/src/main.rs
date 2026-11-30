@@ -8,6 +8,7 @@ use clap::CommandFactory as _;
 use prt::features::test_card::TestCardRequest;
 use prt::tui::test_flow::{TestFlowOutcome, run_test_flow_request};
 use std::future::Future;
+use std::io::Write as _;
 use tracing_subscriber::{EnvFilter, fmt};
 
 #[tokio::main]
@@ -59,6 +60,10 @@ async fn main() {
         prt::cli::Command::Init => run_init(&options).await,
         prt::cli::Command::Doctor => run_doctor(&options).await,
         prt::cli::Command::Update => prt::tui::update::run().await,
+        prt::cli::Command::Skills => std::io::stdout()
+            .lock()
+            .write_all(include_bytes!("../skills/prt/SKILL.md"))
+            .context("falha ao imprimir a skill do PRT"),
         // Inalcançável: `completions` retorna mais acima.
         prt::cli::Command::Completions => Ok(()),
     };
