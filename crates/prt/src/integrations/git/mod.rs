@@ -1,10 +1,8 @@
 //! Contexto Git — espelha `domain/change_context.dart` + `change_context_reader_live.dart`.
 //!
-//! Coleta branch, base (`sprint` > `dev` > `main` > `master`), diff truncado
-//! em 8000 linhas, log (50 oneline) e remote Azure DevOps. A sprint usada como
-//! base é a do target `sprint/<n>` pedido explicitamente ou, na ausência dele,
-//! a sprint mais recente; quando a branch existe localmente e em `origin`, a
-//! ref mais atualizada é a escolhida.
+//! Coleta branch, base, diff truncado em 8000 linhas, log (50 oneline) e
+//! remote Azure DevOps. Destinos fora do fluxo sprint/dev podem ser usados
+//! como base do diff; sem um destino personalizado, a sprint tem prioridade.
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -265,26 +263,25 @@ fn resolve_base_ref_with<F>(branch: &str, command: &mut F) -> Option<String>
 where
     F: FnMut(&[&str]) -> Result<String>,
 {
-    if branch.is_empty() {
+    if branch.is_empty() || branch == "HEAD" {
         return None;
     }
     let local_ref = format!("refs/heads/{branch}");
     let remote_ref = format!("refs/remotes/origin/{branch}");
-    let remote_branch = format!("origin/{branch}");
-    let has_local = command(&["rev-parse", "--verify", "--quiet", &local_ref]).is_ok();
-    let has_remote = command(&["rev-parse", "--verify", "--quiet", &remote_ref]).is_ok();
+    let has_local = command(&["show-ref", "--verify", "--quiet", &local_ref]).is_ok();
+    let has_remote = command(&["show-ref", "--verify", "--quiet", &remote_ref]).is_ok();
     match (has_local, has_remote) {
         (true, true) => {
             let local_is_behind =
                 command(&["merge-base", "--is-ancestor", &local_ref, &remote_ref]).is_ok();
             Some(if local_is_behind {
-                remote_branch
+                remote_ref
             } else {
-                branch.to_owned()
+                local_ref
             })
         }
-        (true, false) => Some(branch.to_owned()),
-        (false, true) => Some(remote_branch),
+        (true, false) => Some(local_ref),
+        (false, true) => Some(remote_ref),
         (false, false) => None,
     }
 }
@@ -475,21 +472,54 @@ where
 
 /// Coleta o contexto Git (branch atual ou `source` explícito).
 ///
-/// `requested_targets` são os targets pedidos na CLI. Um target `sprint/<n>`
-/// explícito define a base do diff; sem ele, a base é a sprint mais recente,
-/// com `dev`/`main`/`master` apenas como fallback quando não há sprint.
+/// O primeiro target fora do fluxo sprint/dev define a base. No fluxo
+/// sprint/dev, um `sprint/<n>` explícito tem prioridade; depois vêm a sprint
+/// mais recente, `dev`, `main` e `master`.
 ///
 /// # Errors
 ///
-/// Retorna [`AppError::Git`] se não for repo, branch protegida, sem base ou
-/// se a sprint pedida explicitamente não existir localmente nem em `origin`.
+/// Retorna [`AppError::Git`] se não for repo, não houver base, a origem for
+/// protegida ou um destino explícito não for válido neste clone.
 pub fn collect(source: Option<&str>, requested_targets: &[String]) -> Result<ChangeContext> {
-    collect_with(source, requested_targets, git)
+    collect_with_base(source, requested_targets, None)
 }
 
-pub(crate) fn collect_with<F>(
+/// Coleta o contexto Git com uma base opcional que prevalece sobre os targets.
+/// `sprint` seleciona a sprint mais recente, como em `--target sprint`.
+///
+/// # Errors
+///
+/// Retorna os mesmos erros de [`collect`] ou se a base explícita não existir.
+pub fn collect_with_base(
     source: Option<&str>,
     requested_targets: &[String],
+    base: Option<&str>,
+) -> Result<ChangeContext> {
+    collect_with(source, requested_targets, base, git)
+}
+
+fn is_numbered_sprint(branch: &str) -> bool {
+    branch.strip_prefix("sprint/").is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+fn require_branch_ref_with<F>(branch: &str, role: &str, command: &mut F) -> Result<String>
+where
+    F: FnMut(&[&str]) -> Result<String>,
+{
+    resolve_base_ref_with(branch, command).ok_or_else(|| AppError::Git {
+        message: format!(
+            "branch {role} {branch} não encontrada localmente nem em origin; \
+             confira o nome, execute `git fetch origin` e tente novamente"
+        ),
+    })
+}
+
+fn collect_with<F>(
+    source: Option<&str>,
+    requested_targets: &[String],
+    base: Option<&str>,
     mut command: F,
 ) -> Result<ChangeContext>
 where
@@ -515,18 +545,36 @@ where
     let branches = format!("{local_branches}\n{remote_branches}");
     let sprint_branch = latest_sprint_branch(&branches).unwrap_or_default();
 
-    // A sprint pedida explicitamente é a base; nunca cai em outra branch em
-    // silêncio, pois isso geraria uma descrição com mudanças alheias.
-    let requested_sprint = requested_targets
-        .iter()
-        .find(|target| target.starts_with("sprint/"));
-    let base_branch = if let Some(sprint) = requested_sprint {
-        resolve_base_ref_with(sprint, &mut command).ok_or_else(|| AppError::Git {
-            message: format!(
-                "branch base {sprint} não encontrada localmente nem em origin; \
-                 execute `git fetch origin` e tente novamente"
-            ),
-        })?
+    let targets = || requested_targets.iter().map(String::as_str);
+    let base_target = base
+        .or_else(|| {
+            targets()
+                .find(|target| !matches!(*target, "dev" | "sprint") && !is_numbered_sprint(target))
+        })
+        .or_else(|| targets().find(|target| is_numbered_sprint(target)));
+    let expand_sprint = |target| match target {
+        "sprint" if sprint_branch.is_empty() => Err(AppError::Git {
+            message: "sprint solicitada mas nenhuma branch sprint/* encontrada".to_owned(),
+        }),
+        "sprint" => Ok(sprint_branch.as_str()),
+        _ => Ok(target),
+    };
+    let base_target = base_target.map(expand_sprint).transpose()?;
+
+    for target in targets() {
+        let target = expand_sprint(target)?;
+        if target == branch {
+            return Err(AppError::Git {
+                message: format!("branch de destino {target} é a mesma que a origem"),
+            });
+        }
+        if Some(target) != base_target {
+            require_branch_ref_with(target, "de destino", &mut command)?;
+        }
+    }
+
+    let base_ref = if let Some(target) = base_target {
+        require_branch_ref_with(target, "base", &mut command)?
     } else {
         [sprint_branch.as_str(), "dev", "main", "master"]
             .into_iter()
@@ -536,10 +584,10 @@ where
             })?
     };
 
-    // Diff: `diff base...source`, fallback `diff base source`.
-    let diff_raw = match command(&["diff", &format!("{base_branch}...{branch}")]) {
+    let (diff_range, log_range) = pull_request_ranges(&source_ref, &base_ref);
+    let diff_raw = match command(&["diff", &diff_range]) {
         Ok(diff) => diff,
-        Err(_) => command(&["diff", &base_branch, &branch])?,
+        Err(_) => command(&["diff", &base_ref, &source_ref, "--"])?,
     };
     let diff_original_lines = diff_raw.lines().count();
     let diff = diff_raw
@@ -548,12 +596,7 @@ where
         .collect::<Vec<_>>()
         .join("\n");
 
-    let log = command(&[
-        "log",
-        "--oneline",
-        "-50",
-        &format!("{base_branch}..{branch}"),
-    ])?;
+    let log = command(&["log", "--oneline", "-50", &log_range])?;
     let remote = command(&["remote", "get-url", "origin"])
         .ok()
         .and_then(|url| parse_azure_remote(&url));
@@ -562,7 +605,11 @@ where
     Ok(ChangeContext {
         branch,
         source_ref,
-        base_branch,
+        base_branch: base_ref
+            .strip_prefix("refs/heads/")
+            .or_else(|| base_ref.strip_prefix("refs/remotes/"))
+            .unwrap_or(&base_ref)
+            .to_owned(),
         sprint_branch,
         diff,
         diff_original_lines,
@@ -711,7 +758,7 @@ mod tests {
                 ["branch", "--show-current"] => Ok("feature/42".to_owned()),
                 ["branch", "--list", ..] => Ok(String::new()),
                 ["branch", "-r"] => Ok(branches.to_owned()),
-                ["rev-parse", "--verify", "--quiet", name] => {
+                ["show-ref", "--verify", "--quiet", name] => {
                     if refs.contains(name) {
                         Ok("oid".to_owned())
                     } else {
@@ -741,12 +788,18 @@ mod tests {
             "refs/heads/master",
         ];
         let branches = "origin/master\norigin/sprint/11\norigin/sprint/12";
-        let context = collect_with(None, &[], fake_git(&refs, true, branches, &mut calls)).unwrap();
+        let context =
+            collect_with(None, &[], None, fake_git(&refs, true, branches, &mut calls)).unwrap();
 
         assert_eq!(context.sprint_branch, "sprint/12");
         assert_eq!(context.base_branch, "origin/sprint/12");
-        assert_eq!(context.diff, "diff origin/sprint/12...feature/42");
-        assert!(calls.contains(&"log --oneline -50 origin/sprint/12..feature/42".to_owned()));
+        assert_eq!(
+            context.diff,
+            "diff refs/remotes/origin/sprint/12...refs/heads/feature/42"
+        );
+        assert!(calls.contains(
+            &"log --oneline -50 refs/remotes/origin/sprint/12..refs/heads/feature/42".to_owned()
+        ));
     }
 
     #[test]
@@ -755,11 +808,18 @@ mod tests {
         let branches = "origin/sprint/12";
 
         let mut calls = Vec::new();
-        let stale = collect_with(None, &[], fake_git(&refs, true, branches, &mut calls)).unwrap();
+        let stale =
+            collect_with(None, &[], None, fake_git(&refs, true, branches, &mut calls)).unwrap();
         assert_eq!(stale.base_branch, "origin/sprint/12");
 
         let mut calls = Vec::new();
-        let ahead = collect_with(None, &[], fake_git(&refs, false, branches, &mut calls)).unwrap();
+        let ahead = collect_with(
+            None,
+            &[],
+            None,
+            fake_git(&refs, false, branches, &mut calls),
+        )
+        .unwrap();
         assert_eq!(ahead.base_branch, "sprint/12");
     }
 
@@ -767,13 +827,19 @@ mod tests {
     fn collect_should_use_explicit_sprint_target_as_base() {
         let mut calls = Vec::new();
         let refs = [
+            "refs/remotes/origin/dev",
             "refs/remotes/origin/sprint/11",
             "refs/remotes/origin/sprint/12",
         ];
         let branches = "origin/sprint/11\norigin/sprint/12";
         let targets = ["dev".to_owned(), "sprint/11".to_owned()];
-        let context =
-            collect_with(None, &targets, fake_git(&refs, true, branches, &mut calls)).unwrap();
+        let context = collect_with(
+            None,
+            &targets,
+            None,
+            fake_git(&refs, true, branches, &mut calls),
+        )
+        .unwrap();
 
         assert_eq!(context.base_branch, "origin/sprint/11");
         assert_eq!(context.sprint_branch, "sprint/12");
@@ -787,6 +853,7 @@ mod tests {
         let error = collect_with(
             None,
             &targets,
+            None,
             fake_git(&refs, true, "origin/master", &mut calls),
         )
         .unwrap_err();

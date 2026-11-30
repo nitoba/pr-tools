@@ -144,7 +144,11 @@ pub async fn prepare_with_profile(
         options.base_url.as_deref(),
         options.api_key.as_deref(),
     );
-    let mut context = git::collect(options.source.as_deref(), &options.targets)?;
+    let mut context = git::collect_with_base(
+        options.source.as_deref(),
+        &options.targets,
+        options.base.as_deref(),
+    )?;
     let profile = match selected_profile {
         Some(profile) => {
             if context.remote.as_ref() != Some(&profile.remote) {
@@ -161,10 +165,7 @@ pub async fn prepare_with_profile(
             .transpose()?,
     };
     let targets = git::resolve_targets(&context, &options.targets);
-    let uses_default_targets = options.targets.is_empty();
-    if (uses_default_targets || options.targets.iter().any(|t| t == "sprint"))
-        && context.sprint_branch.is_empty()
-    {
+    if options.targets.is_empty() && context.sprint_branch.is_empty() {
         return Err(AppError::Git {
             message: "target sprint solicitado mas nenhuma branch sprint/* encontrada".to_owned(),
         });
@@ -179,7 +180,11 @@ pub async fn prepare_with_profile(
         &work_item_id,
     )
     .await;
-    let follow_up = detect_follow_up(&mut context, &config.azure_pat, &targets).await;
+    let follow_up = if options.base.is_some() {
+        None
+    } else {
+        detect_follow_up(&mut context, &config.azure_pat, &targets).await
+    };
     let fingerprint =
         git::GitContextFingerprint::capture(&context.branch, &targets).unwrap_or_default();
     let follow_up_section = follow_up.as_ref().map_or_else(String::new, |follow_up| {
