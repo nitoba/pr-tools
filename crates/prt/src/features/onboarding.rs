@@ -192,13 +192,27 @@ pub fn inspect_with_migration(
     source: Option<&str>,
     migrate_legacy: bool,
 ) -> Result<ProfileDecision> {
+    inspect_with_branches(source, &[], None, migrate_legacy)
+}
+
+/// Inspeciona o perfil usando as mesmas branches da preparação de `desc`.
+///
+/// # Errors
+///
+/// Retorna erros de configuração ou coleta do contexto Git.
+pub fn inspect_with_branches(
+    source: Option<&str>,
+    targets: &[String],
+    base: Option<&str>,
+    migrate_legacy: bool,
+) -> Result<ProfileDecision> {
     let config = if migrate_legacy {
         config::load_config()?
     } else {
         config::load_config_without_migration()?
     };
     process_profiles::validate_config(&config)?;
-    let change = git::collect(source, &[])?;
+    let change = git::collect_with_base(source, targets, base)?;
     let Some(remote) = change.remote else {
         return Ok(ProfileDecision::NoRemote { config });
     };

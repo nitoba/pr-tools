@@ -136,9 +136,12 @@ pub struct DescOpts {
     /// Flags compartilhadas (`--source`, `--provider`, `--create`, …).
     #[command(flatten)]
     pub shared: SharedGen,
-    /// Target; pode repetir.
-    #[arg(long = "target")]
+    /// Branch de destino (pode repetir); `sprint` usa a sprint mais recente.
+    #[arg(long = "target", value_name = "BRANCH", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub targets: Vec<String>,
+    /// Branch base do diff/log, sem alterar os destinos.
+    #[arg(long, value_name = "BRANCH", conflicts_with = "pr", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub base: Option<String>,
     /// Work Item.
     #[arg(long = "work-item")]
     pub work_item: Option<String>,
@@ -292,6 +295,8 @@ pub struct CliOptions {
     pub source: Option<String>,
     /// Targets (`desc`).
     pub targets: Vec<String>,
+    /// Branch base explícita (`desc`).
+    pub base: Option<String>,
     /// Lista sessões retomáveis (`desc`).
     pub resume: bool,
     /// UUID da sessão a retomar (`desc`).
@@ -348,23 +353,14 @@ fn validate_provider(value: Option<&str>) -> Result<Option<String>> {
     Ok(None)
 }
 
-/// Valida targets (`dev`, `sprint`, `sprint/<n>`).
-fn validate_targets(targets: &[String]) -> Result<Vec<String>> {
-    let mut validated = Vec::with_capacity(targets.len());
-    for t in targets {
-        let numbered_sprint = t.strip_prefix("sprint/").is_some_and(|number| {
-            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-        });
-        if t != "dev" && t != "sprint" && !numbered_sprint {
-            return Err(AppError::cli(format!(
-                "target inválido: {t}. use dev, sprint ou sprint/<número>."
-            )));
-        }
-        if !validated.contains(t) {
-            validated.push(t.clone());
+fn deduplicate_targets(targets: Vec<String>) -> Vec<String> {
+    let mut unique = Vec::with_capacity(targets.len());
+    for target in targets {
+        if !unique.contains(&target) {
+            unique.push(target);
         }
     }
-    Ok(validated)
+    unique
 }
 
 /// Converte argv estilo Dart (`--opt valor` e `--opt=valor`) via clap,
@@ -423,6 +419,7 @@ fn default_cli_options() -> CliOptions {
         command: Command::Desc,
         source: None,
         targets: Vec::new(),
+        base: None,
         resume: false,
         session: None,
         work_item: None,
@@ -462,7 +459,7 @@ fn empty_cli_options(command: Command) -> CliOptions {
 ///
 /// # Errors
 ///
-/// Retorna [`AppError::Cli`] se targets, work-item ou provider forem inválidos.
+/// Retorna [`AppError::Cli`] para combinações, work-item ou provider inválidos.
 fn desc_cli_options(o: DescOpts) -> Result<CliOptions> {
     let resume_requested = o.resume || o.session.is_some();
     if resume_requested
@@ -475,6 +472,7 @@ fn desc_cli_options(o: DescOpts) -> Result<CliOptions> {
             || o.shared.dry_run
             || o.shared.raw
             || !o.targets.is_empty()
+            || o.base.is_some()
             || o.work_item.is_some()
             || o.pr.is_some()
             || o.no_copy
@@ -524,7 +522,8 @@ fn desc_cli_options(o: DescOpts) -> Result<CliOptions> {
     Ok(CliOptions {
         command: Command::Desc,
         source: o.shared.source,
-        targets: validate_targets(&o.targets)?,
+        targets: deduplicate_targets(o.targets),
+        base: o.base,
         resume: o.resume,
         session: o.session,
         work_item: parse_optional_work_item(o.work_item.as_deref(), "--work-item")?,
@@ -569,6 +568,7 @@ fn test_cli_options(o: TestOpts) -> Result<CliOptions> {
         command: Command::Test,
         source: o.shared.source,
         targets: Vec::new(),
+        base: None,
         resume: false,
         session: None,
         work_item: parse_optional_work_item(o.work_item.as_deref(), "--work-item")?,
@@ -709,7 +709,8 @@ pub fn help_text() -> String {
     format!(
         "prt v{VERSION}\n\nGera descrições de PR e Test Cases a partir do contexto Git.\n\nUso:\n  \
          prt desc [opções]\n  prt test [opções]\n  prt init\n  prt doctor\n  prt update\n  prt completions <shell>\n\nOpções:\n  \
-         --source <branch>       Branch de origem\n  --target <branch>       Target; pode repetir\n  \
+         --source <branch>       Branch de origem\n  --target <branch>       Branch de destino; pode repetir\n  \
+         --base <branch>         Branch base do diff/log\n  \
          --work-item <id>        Work Item\n  --provider <nome>       codex, opencode ou openai-compatible\n  \
          --model <nome>          Modelo do provider\n  --base-url <url>        Endpoint OpenAI-compatible\n  \
          --api-key <key>         API key do endpoint\n  --create                Confirma a criação após gerar o conteúdo\n  \
@@ -748,16 +749,27 @@ mod tests {
     }
 
     #[test]
-    fn desc_should_reject_invalid_target() {
-        let err = parse_cli(["prt", "desc", "--target", "main"]).unwrap_err();
-        assert!(err.to_string().contains("target inválido"));
+    fn desc_should_accept_custom_targets_and_base() {
+        let opts = parse_cli([
+            "prt",
+            "desc",
+            "--target",
+            "main",
+            "--target",
+            "release/qa",
+            "--base",
+            "release/v2",
+        ])
+        .unwrap();
+        assert_eq!(opts.targets, ["main", "release/qa"]);
+        assert_eq!(opts.base.as_deref(), Some("release/v2"));
     }
 
     #[test]
-    fn desc_should_reject_non_numeric_sprint_target() {
-        for target in ["sprint/", "sprint/doze", "sprint/12x"] {
-            let err = parse_cli(["prt", "desc", "--target", target]).unwrap_err();
-            assert!(err.to_string().contains("target inválido"));
+    fn desc_should_reject_empty_branch_options() {
+        for option in ["--target", "--base"] {
+            let err = parse_cli(["prt", "desc", option, ""]).unwrap_err();
+            assert!(err.to_string().contains(option));
         }
     }
 
@@ -873,6 +885,7 @@ mod tests {
             "--dry-run",
             "--raw",
             "--target",
+            "--base",
             "--work-item",
             "--pr",
             "--no-copy",
@@ -887,6 +900,7 @@ mod tests {
                     | "--base-url"
                     | "--api-key"
                     | "--target"
+                    | "--base"
                     | "--work-item"
                     | "--pr"
             ) {

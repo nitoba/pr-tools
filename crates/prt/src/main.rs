@@ -89,9 +89,11 @@ async fn handle_desc_dry_run(
         prep.config.default_provider.as_str()
     };
     let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let base = &prep.context.base_branch;
+    let targets = prep.targets.join(", ");
     if !tty {
         println!(
-            "PR · dry run\nprovider/model: {provider}\n\n--- sistema ---\n{}\n\n--- usuário ---\n{}",
+            "PR · dry run\nprovider/model: {provider}\nDestinos do PR: {targets}\nBase do diff: {base}\n\n--- sistema ---\n{}\n\n--- usuário ---\n{}",
             prep.config.template, prep.prompt
         );
         return Ok(true);
@@ -101,6 +103,8 @@ async fn handle_desc_dry_run(
             format!("provider/model: {provider}"),
             ratatui::style::Style::new(),
         )),
+        Line::from(format!("Destinos do PR: {targets}")),
+        Line::from(format!("Base do diff: {base}")),
         Line::from(""),
     ];
     lines.extend(section("── sistema ──", &prep.config.template));
@@ -249,6 +253,7 @@ async fn run_desc_plain(
                 "body": desc.body,
                 "branch": prep.context.branch,
                 "targets": prep.targets,
+                "base_branch": prep.context.base_branch,
                 "work_item": prep.work_item_id,
                 "reviewers": desc_reviewers_json(prep),
             })
@@ -834,8 +839,13 @@ fn ensure_profile_onboarding(
     let interactive = std::io::IsTerminal::is_terminal(&std::io::stdout())
         && !options.output.dry_run
         && !options.output.raw;
-    let decision = onboarding::inspect_with_migration(options.source.as_deref(), interactive)
-        .map_err(anyhow::Error::new)?;
+    let decision = onboarding::inspect_with_branches(
+        options.source.as_deref(),
+        &options.targets,
+        options.base.as_deref(),
+        interactive,
+    )
+    .map_err(anyhow::Error::new)?;
     match decision {
         ProfileDecision::NoRemote { .. } => Ok(None),
         ProfileDecision::Selected(selection) => Ok(Some(selection)),

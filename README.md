@@ -190,9 +190,11 @@ sem mostrar PAT ou API key.
 
 Execute os comandos dentro do clone do projeto que possui o remote Azure DevOps. Sem `--target`, o comando gera/publica PRs para a sprint mais recente e `dev`. Ao informar um ou mais `--target`, somente os destinos informados são usados.
 
-O diff enviado à IA é calculado a partir da sprint: a de `--target sprint/<n>` quando informada, ou a mais recente caso contrário (`dev`, `main` e `master` só entram como fallback quando não existe branch de sprint). Se a sprint existir localmente e em `origin`, a ref mais atualizada é usada; o `prt` não faz `git fetch`, então mantenha as refs de `origin` atualizadas.
+No fluxo de sprint e `dev`, o diff usa a sprint mais recente ou a sprint numerada informada em `--target sprint/<n>`. Com um destino personalizado, como `main` ou `release/qa`, o primeiro destino personalizado vira a base do diff e do log. A mesma descrição é usada para todos os destinos. Use `--base <branch>` para escolher outra base sem mudar onde os PRs serão abertos.
 
-**PR de continuação:** se a branch já teve um PR concluído para o target (por exemplo, o PR de `dev` foi aprovado e depois vieram correções na mesma branch), o novo título e a nova descrição cobrem somente as mudanças feitas depois do commit que aquele PR entregou. Isso vale quando todos os targets do comando já receberam a branch; targets que só têm um PR ainda ativo não contam. Se algum target nunca recebeu a branch, se o histórico foi reescrito (rebase/force-push) ou se o Azure não puder ser consultado, a descrição completa da branch é gerada.
+As branches informadas devem existir localmente ou nas refs de `origin` do clone. O `prt` não faz `git fetch`; atualize as refs de `origin` antes de gerar se precisar. Use `--dry-run` para conferir a base e o prompt.
+
+**PR de continuação:** se a branch já teve um PR concluído para o target (por exemplo, o PR de `dev` foi aprovado e depois vieram correções na mesma branch), o novo título e a nova descrição cobrem somente as mudanças feitas depois do commit que aquele PR entregou. Isso vale quando todos os targets do comando já receberam a branch; targets que só têm um PR ainda ativo não contam. Se algum target nunca recebeu a branch, se o histórico foi reescrito (rebase/force-push) ou se o Azure não puder ser consultado, a descrição completa da branch é gerada. Se você informar `--base`, o diff usa a branch escolhida em vez do commit do PR anterior.
 
 ```bash
 # Conferir o prompt sem chamar o provider
@@ -203,11 +205,17 @@ prt desc --target dev --work-item 11763
 
 # Gerar para mais de um target e iniciar o fluxo de criação
 prt desc --target dev --target sprint --create
+
+# Criar um PR da branch atual para main
+prt desc --target main --create
+
+# Conferir o prompt para main usando release/qa como base do diff
+prt desc --target main --base release/qa --dry-run
 ```
 
 O comando mostra título, descrição, targets e Work Item, copia o body para o clipboard quando possível e pede confirmação da criação e dos reviewers antes de publicar. O body do PR é mantido abaixo de 4000 caracteres; se a primeira geração exceder o limite, uma segunda chamada de IA o reescreve preservando o sentido. Os reviewers podem ser ajustados no próprio fluxo; os valores do perfil selecionado são usados como sugestão. Ao reutilizar uma branch após um PR mesclado, o histórico do último PR concluído é usado como baseline para incluir apenas as novas alterações.
 
-Opções úteis: `--source <branch>`, `--target <branch>` (repetível), `--provider <nome>`, `--model <nome>`, `--raw` e `--no-copy`.
+Opções úteis: `--source <branch>`, `--target <branch>` (repetível), `--base <branch>`, `--provider <nome>`, `--model <nome>`, `--raw` e `--no-copy`.
 
 ## Criar Test Cases
 

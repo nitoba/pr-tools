@@ -135,7 +135,8 @@ async fn backend_task(prep: DescribePrep, tx: mpsc::UnboundedSender<BackendEvent
         let _ = tx.send(BackendEvent::Log(follow_up.display_label()));
     }
     let _ = tx.send(BackendEvent::Log(format!(
-        "diff: {} linhas · log com {}",
+        "diff contra {}: {} linhas · log com {}",
+        prep.context.base_branch,
         prep.context.diff_original_lines,
         if prep.context.log.is_empty() {
             "0 commits"
