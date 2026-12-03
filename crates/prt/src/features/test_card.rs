@@ -131,6 +131,21 @@ pub struct TestCardPrep {
     pub prompt: String,
 }
 
+impl TestCardPrep {
+    /// Resolve os valores da CLI para os campos disponíveis no projeto.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro se a equipe estiver vazia ou a prioridade for inválida.
+    pub fn cli_settings(&self, options: &CliOptions) -> Result<TestSettings> {
+        let mut settings = TestSettings::from_cli_or_profile(options, &self.profile, &self.parent)?;
+        if self.metadata.program_field(&self.profile).is_none() {
+            settings.program.clear();
+        }
+        Ok(settings)
+    }
+}
+
 /// Busca o PR pedido em `--pr` (ou `None` sem a flag).
 ///
 /// # Errors
@@ -448,12 +463,6 @@ async fn prepare_published_pr(context: &TestCardLaunchContext) -> Result<TestCar
             "Custom.Team é obrigatório para preparar o test case.",
         ));
     }
-    if context.settings.program.trim().is_empty() {
-        return Err(AppError::cli(format!(
-            "{} é obrigatório para preparar o test case.",
-            context.profile.program_field
-        )));
-    }
     if !context.settings.priority.is_finite() || context.settings.priority <= 0.0 {
         return Err(AppError::cli(
             "prioridade deve ser um número positivo para preparar o test case.",
@@ -533,6 +542,10 @@ where
     )
     .await?;
     validate_profile_settings(&context.profile, &metadata, &context.settings)?;
+    let mut settings = context.settings.clone();
+    if metadata.program_field(&context.profile).is_none() {
+        settings.program.clear();
+    }
 
     let mut change = collect(&pr.source_ref_name, &pr.target_ref_name)?;
     if change.remote.as_ref() != Some(&context.remote) {
@@ -554,7 +567,7 @@ where
         context: change,
         parent,
         pr_id: Some(published.id.to_string()),
-        settings: Some(context.settings.clone()),
+        settings: Some(settings),
         profile: context.profile.clone(),
         metadata,
         pr_changes,
@@ -786,7 +799,7 @@ pub struct TestSettings {
     pub priority: f64,
     /// Time (`Custom.Team`, obrigatório).
     pub team: String,
-    /// Programa cujo `referenceName` é escolhido pelo perfil.
+    /// Programa opcional cujo `referenceName` é escolhido pelo perfil.
     pub program: String,
 }
 
@@ -882,7 +895,7 @@ impl TestSettings {
     /// # Errors
     ///
     /// Retorna [`AppError::Cli`] se `--priority` não for positivo ou se
-    /// `Custom.Team` / o campo de programa do perfil estiverem vazios.
+    /// `Custom.Team` estiver vazio.
     pub fn from_cli_or_config(
         options: &CliOptions,
         config: &Config,
@@ -916,12 +929,6 @@ impl TestSettings {
             .program
             .clone()
             .unwrap_or_else(|| profile.profile.program.clone());
-        if program.trim().is_empty() {
-            return Err(AppError::cli(format!(
-                "{} é obrigatório para criar o test case.",
-                profile.program_field
-            )));
-        }
         Ok(Self {
             area_path: options
                 .area_path
@@ -954,8 +961,7 @@ impl TestSettings {
     ///
     /// # Errors
     ///
-    /// Retorna erro quando `Custom.Team` ou o campo de programa do perfil está
-    /// ausente na configuração.
+    /// Retorna erro quando `Custom.Team` está ausente ou a prioridade é inválida.
     pub fn from_config(config: &Config, parent: &WorkItem) -> Result<Self> {
         Self::from_profile(&legacy_profile_selection(config), parent)
     }
@@ -964,21 +970,14 @@ impl TestSettings {
     ///
     /// # Errors
     ///
-    /// Retorna [`AppError::Cli`] quando `Custom.Team`, o campo de programa ou a
-    /// prioridade padrão do perfil é inválida.
+    /// Retorna [`AppError::Cli`] quando `Custom.Team` ou a prioridade padrão do
+    /// perfil é inválida.
     pub fn from_profile(profile: &ProfileSelection, parent: &WorkItem) -> Result<Self> {
         let team = profile.profile.team.clone();
         if team.trim().is_empty() {
             return Err(AppError::cli(
                 "Custom.Team é obrigatório para criar o test case.",
             ));
-        }
-        let program = profile.profile.program.clone();
-        if program.trim().is_empty() {
-            return Err(AppError::cli(format!(
-                "{} é obrigatório para criar o test case.",
-                profile.program_field
-            )));
         }
         Ok(Self {
             area_path: profile.profile.area_path.clone(),
@@ -990,7 +989,7 @@ impl TestSettings {
             },
             priority: parse_priority_with_default(None, profile.profile.priority)?,
             team,
-            program,
+            program: profile.profile.program.clone(),
         })
     }
 }
@@ -1155,6 +1154,7 @@ pub async fn find_create_candidates(
         });
     };
     let items = work_items::find_test_case_candidates(&client, &remote.project, title).await?;
+    let program_field = prep.metadata.program_field(&prep.profile);
     let mut candidates = items
         .into_iter()
         .map(|item| {
@@ -1162,8 +1162,11 @@ pub async fn find_create_candidates(
                 relation.rel == "System.LinkTypes.Related"
                     && relation_id(&relation.url) == Some(prep.parent.id)
             });
-            let (matching_fields, comparable_fields) =
-                matching_settings_fields(&item, settings, &prep.profile.program_field);
+            let (matching_fields, comparable_fields) = matching_settings_fields(
+                &item,
+                settings,
+                program_field.map(|field| field.reference_name.as_str()),
+            );
             TestCaseCandidate {
                 id: item.id,
                 url: candidate_url(prep, item.id),
@@ -1239,7 +1242,7 @@ fn candidate_url(prep: &TestCardPrep, id: i64) -> String {
 fn matching_settings_fields(
     item: &WorkItem,
     settings: &TestSettings,
-    program_field: &str,
+    program_field: Option<&str>,
 ) -> (usize, usize) {
     let priority = settings.priority.to_string();
     let expected = [
@@ -1248,11 +1251,13 @@ fn matching_settings_fields(
         ("System.IterationPath", settings.iteration_path.as_str()),
         ("Microsoft.VSTS.Common.Priority", priority.as_str()),
         ("Custom.Team", settings.team.as_str()),
-        (program_field, settings.program.as_str()),
     ];
     let mut matching = 0;
     let mut comparable = 0;
-    for (field, expected) in expected {
+    for (field, expected) in expected
+        .into_iter()
+        .chain(program_field.map(|field| (field, settings.program.as_str())))
+    {
         if expected.trim().is_empty() {
             continue;
         }
@@ -1395,20 +1400,20 @@ pub(crate) fn validate_profile_settings(
     metadata: &ProfileMetadata,
     settings: &TestSettings,
 ) -> Result<()> {
-    for (reference_name, value) in [
-        ("Custom.Team", settings.team.as_str()),
-        (&selection.program_field, settings.program.as_str()),
-    ] {
-        let field = metadata
-            .test_case_fields
-            .iter()
-            .find(|field| field.reference_name == reference_name)
-            .ok_or_else(|| AppError::Config {
-                message: format!(
-                    "validação de metadata: o field {reference_name} não existe no Work Item Type Test Case"
-                ),
-            })?;
-        process_profiles::validate_field_value(field, value)?;
+    let team = metadata
+        .test_case_fields
+        .iter()
+        .find(|field| field.reference_name == "Custom.Team")
+        .ok_or_else(|| AppError::Config {
+            message:
+                "validação de metadata: o field Custom.Team não existe no Work Item Type Test Case"
+                    .to_owned(),
+        })?;
+    process_profiles::validate_field_value(team, &settings.team)?;
+    if let Some(program) = metadata.program_field(selection)
+        && !settings.program.trim().is_empty()
+    {
+        process_profiles::validate_field_value(program, &settings.program)?;
     }
     Ok(())
 }
@@ -1462,6 +1467,7 @@ pub fn build_test_case_input_with_program_field(
     title: &str,
     body: &str,
 ) -> TestCaseInput {
+    let program_field = empty_to_none(program_field.trim());
     TestCaseInput {
         title: title.to_owned(),
         description_html: Some(markdown_to_html(body)),
@@ -1471,8 +1477,10 @@ pub fn build_test_case_input_with_program_field(
         iteration_path: empty_to_none(&settings.iteration_path),
         priority: Some(settings.priority),
         team: empty_to_none(&settings.team),
-        program: empty_to_none(&settings.program),
-        program_field: Some(program_field.to_owned()),
+        program: program_field
+            .as_ref()
+            .and_then(|_| empty_to_none(settings.program.trim())),
+        program_field,
         assigned_to: {
             let trimmed = settings.assigned_to.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -1555,16 +1563,31 @@ async fn create_with_pat_and_timeout(
         Some(timeout) => azure::client_for_with_timeout(Some(remote), pat, timeout)?,
         None => azure::client_for(Some(remote), pat)?,
     };
+    create_with_client(prep, settings, title, body, remote, &client).await
+}
+
+async fn create_with_client(
+    prep: &TestCardPrep,
+    settings: &TestSettings,
+    title: &str,
+    body: &str,
+    remote: &git::RepositoryRemote,
+    client: &azure::AzureClient,
+) -> Result<WorkItem> {
     validate_profile_settings(&prep.profile, &prep.metadata, settings)?;
+    let program_field = prep
+        .metadata
+        .program_field(&prep.profile)
+        .map_or("", |field| field.reference_name.as_str());
     let input = build_test_case_input_with_program_field(
         settings,
-        &prep.profile.program_field,
+        program_field,
         &remote.organization,
         prep.parent.id,
         title,
         body,
     );
-    work_items::create_test_case(&client, &remote.project, &input).await
+    work_items::create_test_case(client, &remote.project, &input).await
 }
 
 /// Atualiza o pai para Test QA (+ esforços opcionais em horas decimais).
@@ -1806,6 +1829,7 @@ mod tests {
     struct CapturedRequest {
         method: String,
         target: String,
+        body: Vec<u8>,
     }
 
     fn spawn_json_server(
@@ -1826,18 +1850,6 @@ mod tests {
                     bytes.extend_from_slice(&chunk[..read]);
                     if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
                         header_end = end;
-                        let headers = String::from_utf8_lossy(&bytes[..header_end]);
-                        let mut parts = headers
-                            .lines()
-                            .next()
-                            .expect("request line")
-                            .split_whitespace();
-                        sender
-                            .send(CapturedRequest {
-                                method: parts.next().expect("método").to_owned(),
-                                target: parts.next().expect("target").to_owned(),
-                            })
-                            .expect("captura");
                         break;
                     }
                 }
@@ -1857,6 +1869,19 @@ mod tests {
                     assert!(read > 0, "cliente encerrou antes do corpo");
                     bytes.extend_from_slice(&chunk[..read]);
                 }
+                let headers = String::from_utf8_lossy(&bytes[..header_end]);
+                let mut parts = headers
+                    .lines()
+                    .next()
+                    .expect("request line")
+                    .split_whitespace();
+                sender
+                    .send(CapturedRequest {
+                        method: parts.next().expect("método").to_owned(),
+                        target: parts.next().expect("target").to_owned(),
+                        body: bytes[body_start..body_start + content_length].to_vec(),
+                    })
+                    .expect("captura");
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
@@ -1990,7 +2015,7 @@ mod tests {
             parent_type: "User Story".to_owned(),
             parent_states: vec![],
         };
-        let settings = TestSettings {
+        let mut settings = TestSettings {
             area_path: String::new(),
             assigned_to: String::new(),
             iteration_path: String::new(),
@@ -2001,6 +2026,10 @@ mod tests {
         let error = validate_profile_settings(&context.profile, &metadata, &settings)
             .expect_err("field obrigatório sem valor deveria falhar");
         assert!(error.to_string().contains("Custom.Team"));
+
+        settings.team = "QA".to_owned();
+        settings.program.clear();
+        assert!(validate_profile_settings(&context.profile, &metadata, &settings).is_ok());
     }
 
     #[tokio::test]
@@ -2275,8 +2304,9 @@ mod tests {
         }
     }
 
-    async fn prepare_published_fixture() -> (TestCardPrep, Vec<Vec<String>>, Vec<CapturedRequest>) {
-        let context = published_context();
+    async fn prepare_published_fixture(
+        context: &TestCardLaunchContext,
+    ) -> (TestCardPrep, Vec<Vec<String>>, Vec<CapturedRequest>) {
         let mut responses = vec![
             serde_json::to_string(&serde_json::json!({
                 "pullRequestId": 99,
@@ -2299,7 +2329,7 @@ mod tests {
         let client = crate::azure::AzureClient::new_for_test(&base_url, "pat");
         let mut git_calls = Vec::new();
         let prep = prepare_published_pr_with(
-            &context,
+            context,
             context.config.clone(),
             &client,
             |source, target| {
@@ -2596,7 +2626,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_should_require_team_and_program() {
+    fn settings_should_require_team_and_allow_empty_program() {
         let config = Config {
             profiles: vec![ProcessProfile::named("Agrotrace").unwrap()],
             default_profile: "Agrotrace".to_owned(),
@@ -2614,8 +2644,10 @@ mod tests {
             default_profile: "Agrotrace".to_owned(),
             ..Config::default()
         };
-        let err = TestSettings::from_cli_or_config(&test_options(), &config, &parent).unwrap_err();
-        assert!(err.to_string().contains("Custom.ProgramasAgrotrace"));
+        let settings = TestSettings::from_cli_or_config(&test_options(), &config, &parent)
+            .expect("programa ausente é válido");
+        assert!(settings.program.is_empty());
+        assert!(TestSettings::from_config(&config, &parent).is_ok());
     }
 
     #[test]
@@ -2698,7 +2730,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cli_request_should_run_the_existing_preparation_adapter() {
+    async fn cli_request_should_create_card_when_project_has_no_program_field() {
         let mut responses = vec![
             serde_json::to_string(&serde_json::json!({
                 "pullRequestId": 99,
@@ -2718,7 +2750,13 @@ mod tests {
             .unwrap(),
         ];
         responses.extend(metadata_responses());
+        responses[3] = serde_json::json!({
+            "value": [{"referenceName": "Custom.Team", "type": "String", "required": true}]
+        })
+        .to_string();
         responses.push(serde_json::to_string(&serde_json::json!({"value": []})).unwrap());
+        responses
+            .push(serde_json::json!({"id": 123, "fields": {"System.Title": "Card"}}).to_string());
         let (base_url, request_rx, server) = spawn_json_server(responses);
         let client = crate::azure::AzureClient::new_for_test(&base_url, "pat");
         let mut options = test_options();
@@ -2760,7 +2798,23 @@ mod tests {
         assert!(prep.settings.is_none());
         assert!(prep.prompt.contains("PR ID: 99"));
         assert!(prep.prompt.contains("Base: refs/heads/dev"));
-        let requests = (0..6)
+        assert!(prep.cli_settings(&options).unwrap().program.is_empty());
+
+        let original_settings =
+            TestSettings::from_cli_or_profile(&options, &prep.profile, &prep.parent).unwrap();
+        let created = create_with_client(
+            &prep,
+            &original_settings,
+            "Card",
+            "Validar o fluxo",
+            &prep.profile.remote,
+            &client,
+        )
+        .await
+        .expect("criação standalone");
+        assert_eq!(created.id, 123);
+
+        let requests = (0..7)
             .map(|_| request_rx.recv().expect("requisição standalone"))
             .collect::<Vec<_>>();
         assert_eq!(requests[0].method, "GET");
@@ -2768,13 +2822,21 @@ mod tests {
         assert!(requests[1].target.contains("workitems/11763"));
         assert!(requests[2].target.contains("workitemtypes"));
         assert!(requests[5].target.contains("pullRequests/99/iterations"));
+        assert_eq!(requests[6].method, "POST");
+        let patch: Vec<Value> = serde_json::from_slice(&requests[6].body).expect("JSON Patch");
+        assert!(patch.iter().any(|op| op["path"] == "/fields/Custom.Team"));
+        assert!(
+            patch
+                .iter()
+                .all(|op| op["path"] != "/fields/Custom.ProgramasAgrotrace")
+        );
         server.join().expect("servidor standalone");
     }
 
     #[tokio::test]
     async fn published_request_should_lookup_and_validate_selected_pr() {
         let context = published_context();
-        let (prep, _, requests) = prepare_published_fixture().await;
+        let (prep, _, requests) = prepare_published_fixture(&published_context()).await;
         assert_eq!(prep.pr_id.as_deref(), Some("99"));
         assert_eq!(prep.parent.id, 11763);
         let request = &requests[0];
@@ -2834,7 +2896,7 @@ mod tests {
 
     #[tokio::test]
     async fn published_request_should_use_exact_remote_source_and_target_context() {
-        let (prep, calls, _) = prepare_published_fixture().await;
+        let (prep, calls, _) = prepare_published_fixture(&published_context()).await;
         assert_eq!(prep.context.source_ref, "refs/heads/feat");
         assert_eq!(prep.context.base_branch, "refs/heads/dev");
         assert_eq!(prep.context.diff, "diff exato");
@@ -3051,7 +3113,7 @@ mod tests {
 
     #[tokio::test]
     async fn published_request_should_expose_complete_launch_context_and_prompt() {
-        let (prep, _, _) = prepare_published_fixture().await;
+        let (prep, _, _) = prepare_published_fixture(&published_context()).await;
         assert_eq!(prep.pr_id.as_deref(), Some("99"));
         assert_eq!(
             prep.context
@@ -3088,6 +3150,16 @@ mod tests {
         assert!(prep.prompt.contains("PR ID: 99"));
         assert!(prep.prompt.contains("Branch origem: refs/heads/feat"));
         assert!(prep.prompt.contains("Branch destino: refs/heads/dev"));
+    }
+
+    #[tokio::test]
+    async fn published_request_prepares_the_card_with_an_empty_program() {
+        let mut context = published_context();
+        context.settings.program.clear();
+
+        let (prep, _, _) = prepare_published_fixture(&context).await;
+        assert!(prep.settings.unwrap().program.is_empty());
+        assert!(prep.prompt.contains("PR ID: 99"));
     }
 
     #[test]
@@ -3168,14 +3240,18 @@ mod tests {
             program: String::new(),
         };
         assert_eq!(
-            matching_settings_fields(&item, &settings, crate::config::AGROTRACE_PROGRAM_FIELD),
+            matching_settings_fields(
+                &item,
+                &settings,
+                Some(crate::config::AGROTRACE_PROGRAM_FIELD)
+            ),
             (4, 4)
         );
     }
 
     #[test]
     fn agrotrace_payload_should_keep_defaults_and_cli_overrides() {
-        let settings = TestSettings {
+        let mut settings = TestSettings {
             area_path: "Proj\\T".to_owned(),
             assigned_to: "  a@b.c  ".to_owned(),
             iteration_path: String::new(),
@@ -3211,6 +3287,14 @@ mod tests {
             operation["path"] == "/fields/Custom.ProgramasAgrotrace"
                 && operation["value"] == "CliProgram"
         }));
+        settings.program = "  ".to_owned();
+        let input = build_test_case_input(&settings, "minhaorg", 7, "Título", "Validar X");
+        let patch = crate::azure::work_items::build_create_patch(&input, None);
+        assert!(
+            patch
+                .iter()
+                .all(|op| op["path"] != "/fields/Custom.ProgramasAgrotrace")
+        );
     }
 
     #[test]

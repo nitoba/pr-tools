@@ -213,7 +213,7 @@ pub struct TestOpts {
     /// Campo Custom.Team.
     #[arg(long)]
     pub team: Option<String>,
-    /// Campo Custom.ProgramasAgrotrace.
+    /// Programa opcional, enviado quando o campo do perfil existe no projeto.
     #[arg(long)]
     pub program: Option<String>,
     /// Exemplos de Test Cases (0-5).
@@ -332,7 +332,7 @@ pub struct CliOptions {
     pub priority: Option<String>,
     /// Campo Custom.Team.
     pub team: Option<String>,
-    /// Campo Custom.ProgramasAgrotrace.
+    /// Programa opcional do Test Case.
     pub program: Option<String>,
     /// Exemplos de Test Cases (0-5).
     pub examples: Option<String>,
@@ -737,7 +737,7 @@ pub fn help_text() -> String {
          --real-effort <n>       test: esforço real do pai (com --move-parent)\n  \
          --area-path <path>      AreaPath do Test Case\n  --assigned-to <valor>   Responsável do Test Case\n  \
          --iteration-path <path> IterationPath do Test Case\n  --priority <n>          Prioridade do Test Case\n  \
-         --team <nome>           Campo Custom.Team\n  --program <nome>        Campo Custom.ProgramasAgrotrace\n  \
+         --team <nome>           Campo Custom.Team\n  --program <nome>        Programa opcional do Test Case\n  \
          --examples <n>          Exemplos de Test Cases (0-5)\n  --dry-run               Mostra o prompt sem chamar o modelo\n  \
          --raw                   Imprime somente o Markdown\n  --no-copy               Não copia o conteúdo\n  --resume                Lista sessões de descrição retomáveis\n  --session <uuid>        Retoma uma sessão específica (UUID v4)\n  \
          --version, -v           Mostra a versão\n  --help, -h              Mostra esta ajuda"

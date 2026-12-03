@@ -250,14 +250,9 @@ pub fn validate_draft(config: &Config, draft: &OnboardingDraft) -> Result<()> {
             message: "name: informe um nome para o perfil".to_owned(),
         });
     }
-    if draft.program_field.trim().is_empty() {
-        return Err(AppError::Config {
-            message:
-                "testCard.programField: informe o campo Azure que armazena o programa do Test Case"
-                    .to_owned(),
-        });
-    }
-    if !process_profiles::is_valid_field_reference_name(&draft.program_field) {
+    if !draft.program_field.trim().is_empty()
+        && !process_profiles::is_valid_field_reference_name(&draft.program_field)
+    {
         return Err(AppError::Config {
             message: "testCard.programField: informe o referenceName do campo Azure (ex.: Custom.ProgramasAgrotrace), não o valor do programa em `program`".to_owned(),
         });
@@ -475,11 +470,14 @@ mod tests {
     }
 
     #[test]
-    fn invalid_draft_is_rejected_without_persisting() {
-        let draft = OnboardingDraft {
+    fn draft_accepts_an_empty_program_field_and_rejects_an_invalid_reference() {
+        let mut draft = OnboardingDraft {
             name: "Novo".to_owned(),
             ..OnboardingDraft::default()
         };
+        assert!(validate_draft(&Config::default(), &draft).is_ok());
+
+        draft.program_field = "Produto".to_owned();
         let error = validate_draft(&Config::default(), &draft).unwrap_err();
         assert!(error.to_string().contains("testCard.programField"));
     }
@@ -487,8 +485,8 @@ mod tests {
     #[test]
     fn invalid_config_blocks_onboarding_and_remote_effects() {
         let mut config = Config::default();
-        let mut invalid = profile("Sem field");
-        invalid.program_field.clear();
+        let mut invalid = profile("Field inválido");
+        invalid.program_field = "Produto".to_owned();
         config.profiles.push(invalid);
         let error = resolve(config, remote("ibsbiosistemico")).unwrap_err();
         assert!(error.to_string().contains("testCard.programField"));
@@ -557,6 +555,7 @@ mod tests {
         let remote = remote("ibsbiosistemico");
         let invalid = OnboardingDraft {
             name: "IBS Novo".to_owned(),
+            program_field: "Produto".to_owned(),
             ..OnboardingDraft::default()
         };
         assert!(saved_config(&config, &remote, &invalid).is_err());
