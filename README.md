@@ -97,9 +97,9 @@ origem e o nome do novo perfil continua editável. A revisão mostra o remote,
 a origem e todos os valores, e exige confirmação explícita. `Agora não` não
 altera a configuração e continua uma vez usando o fallback atual.
 
-Os perfis legados abaixo continuam válidos. Perfis novos podem ter nome e
-field Azure arbitrários, desde que `testCard.programField` seja informado. Esse
-**repository binding** é persistido na seção `bindings` de `config.json`:
+Os perfis legados abaixo continuam válidos. Perfis novos podem omitir
+`testCard.programField`. A associação entre o repositório e o perfil é
+persistida na seção `bindings` de `config.json`.
 
 - `Agrotrace`: `Custom.Team` + `Custom.ProgramasAgrotrace`;
 - `CheckMilk`: `Custom.Team` + `Custom.ProgramasCheckmilk`.
@@ -174,8 +174,9 @@ removidas, preservando os defaults, prioridade `2`, herança de iteração e
 transição `Test QA`. O perfil legado implícito também usa `Agrotrace` como
 fallback. O campo `testCard.programField` é o `referenceName` Azure do campo que
 armazena o programa no Work Item `Test Case` (por exemplo,
-`Custom.ProgramasCheckmilk`). PAT e API key são globais e não pertencem aos perfis: continuam no
-`.env`/configuração global atual. O `prt test` consulta os metadados
+`Custom.ProgramasCheckmilk`). O `prt test` envia `program` apenas quando há
+um valor e o campo existe no tipo `Test Case` do projeto. PAT e API key
+continuam no `.env` ou na configuração global. O `prt test` consulta os metadados
 de `Test Case`, fields e estados antes de qualquer `POST`/`PATCH`; rode
 `prt doctor` para verificar bindings, schema, fields e reviewers antes de criar.
 

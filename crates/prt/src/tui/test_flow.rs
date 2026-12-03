@@ -242,7 +242,7 @@ fn field_label(idx: usize) -> &'static str {
         2 => "IterationPath",
         3 => "Prioridade",
         4 => "Team *",
-        _ => "Programa *",
+        _ => "Programa",
     }
 }
 
@@ -254,7 +254,7 @@ fn field_hint(idx: usize) -> &'static str {
         2 => r"ex.: MeuProjeto\Sprint 12",
         3 => "número > 0 (ex.: 2)",
         4 => "Custom.Team (obrigatório)",
-        _ => "referenceName Azure (ex.: Custom.ProgramasAgrotrace)",
+        _ => "opcional",
     }
 }
 
@@ -1033,7 +1033,7 @@ fn initial_field_values(options: Option<&CliOptions>, prep: &TestCardPrep) -> [S
     let Some(options) = options else {
         return std::array::from_fn(|_| String::new());
     };
-    if let Ok(s) = TestSettings::from_cli_or_profile(options, &prep.profile, &prep.parent) {
+    if let Ok(s) = prep.cli_settings(options) {
         [
             s.area_path,
             s.assigned_to,
@@ -1414,11 +1414,7 @@ fn settings_lines(app: &TestApp, inner: Rect, focused_panel: bool) -> Vec<Line<'
     let mut lines: Vec<Line> = Vec::new();
     if let Some(prep) = &app.prep {
         lines.push(Line::from(Span::styled(
-            format!(
-                "Perfil: {} · programa: {}",
-                prep.profile.name(),
-                prep.profile.program_field
-            ),
+            format!("Perfil: {}", prep.profile.name()),
             theme().accent,
         )));
         lines.push(Line::from(Span::styled(
@@ -1437,14 +1433,15 @@ fn settings_lines(app: &TestApp, inner: Rect, focused_panel: bool) -> Vec<Line<'
     }
     for (i, slot) in app.fields.iter().enumerate().skip(start).take(end - start) {
         let focused = focused_panel && app.field_focus % FIELD_COUNT == i;
-        let dynamic_label = (i == TestSettingsField::Program.index())
-            .then(|| {
-                app.prep
-                    .as_ref()
-                    .map(|prep| format!("Programa ({}) *", prep.profile.program_field))
-            })
-            .flatten();
-        let label = dynamic_label.as_deref().unwrap_or_else(|| field_label(i));
+        let hint = match &app.prep {
+            Some(prep) if i == TestSettingsField::Program.index() => {
+                prep.metadata.program_field(&prep.profile).map_or_else(
+                    || "indisponível neste projeto".to_owned(),
+                    |field| format!("{} (opcional)", field.reference_name),
+                )
+            }
+            _ => field_hint(i).to_owned(),
+        };
         let marker = if focused { "▸ " } else { "  " };
         let field_error = app.error_field.is_some_and(|field| field.index() == i);
         let label_style = if focused {
@@ -1469,18 +1466,8 @@ fn settings_lines(app: &TestApp, inner: Rect, focused_panel: bool) -> Vec<Line<'
                     theme().muted
                 },
             ),
-            Span::styled(label.to_owned(), label_style),
-            Span::styled(
-                if i == TestSettingsField::Program.index() {
-                    dynamic_label.as_deref().map_or_else(
-                        || format!("  ·  {}", field_hint(i)),
-                        |value| format!("  ·  {value} (obrigatório)"),
-                    )
-                } else {
-                    format!("  ·  {}", field_hint(i))
-                },
-                theme().muted,
-            ),
+            Span::styled(field_label(i), label_style),
+            Span::styled(format!("  ·  {hint}"), theme().muted),
         ]));
         let value = slot.value.clone();
         let cursor = slot.cursor;
@@ -2907,6 +2894,14 @@ fn handle_review_settings_key(app: &mut TestApp, key: event::KeyEvent) -> TestKe
         }
         _ => {
             let idx = app.field_focus % FIELD_COUNT;
+            if idx == TestSettingsField::Program.index()
+                && app
+                    .prep
+                    .as_ref()
+                    .is_some_and(|prep| prep.metadata.program_field(&prep.profile).is_none())
+            {
+                return TestKeyAction::Continue(false);
+            }
             let consumed = match app.fields.get_mut(idx) {
                 Some(f) => f.handle_key(key),
                 None => false,

@@ -18,7 +18,7 @@ use crate::git::RepositoryRemote;
 pub struct ProfileSelection {
     /// Perfil escolhido, incluindo seus defaults não secretos.
     pub profile: ProcessProfile,
-    /// Field Azure usado para o valor de programa.
+    /// Field Azure configurado para o programa, ou vazio quando ausente.
     pub program_field: String,
     /// Identidade do remote que determinou a seleção.
     pub remote: RepositoryRemote,
@@ -44,10 +44,7 @@ pub fn legacy_selection(config: &Config, remote: RepositoryRemote) -> ProfileSel
         .find(|profile| profile.name == profile_name)
         .or_else(|| ProcessProfile::named(AGROTRACE_PROFILE))
         .expect("perfil Agrotrace canônico disponível");
-    let program_field = profile
-        .program_field()
-        .unwrap_or(crate::config::AGROTRACE_PROGRAM_FIELD)
-        .to_owned();
+    let program_field = profile.program_field().unwrap_or_default().to_owned();
     ProfileSelection {
         profile,
         program_field,
@@ -66,6 +63,27 @@ pub struct ProfileMetadata {
     pub parent_type: String,
     /// Estados permitidos pelo tipo do pai.
     pub parent_states: Vec<work_items::WorkItemStateMetadata>,
+}
+
+impl ProfileMetadata {
+    /// Field de programa configurado que existe no Test Case do projeto.
+    #[must_use]
+    pub fn program_field(
+        &self,
+        selection: &ProfileSelection,
+    ) -> Option<&work_items::WorkItemFieldMetadata> {
+        find_program_field(selection, &self.test_case_fields)
+    }
+}
+
+fn find_program_field<'a>(
+    selection: &ProfileSelection,
+    fields: &'a [work_items::WorkItemFieldMetadata],
+) -> Option<&'a work_items::WorkItemFieldMetadata> {
+    let reference_name = non_empty(&selection.program_field)?;
+    fields
+        .iter()
+        .find(|field| field.reference_name == reference_name)
 }
 
 /// Consulta metadata necessária para validar um perfil antes da escrita.
@@ -129,35 +147,30 @@ pub async fn load_metadata(
     })
 }
 
-/// Valida os fields fixos e os valores finais antes de iniciar o POST.
+/// Valida o field de equipe e o tipo do field de programa, quando disponível.
 ///
 /// # Errors
 ///
-/// Retorna [`AppError::Config`] quando um field do schema não existe ou tem
-/// tipo incompatível.
+/// Retorna [`AppError::Config`] quando a equipe não existe no schema ou um dos
+/// fields tem tipo incompatível.
 pub fn validate_schema_fields(
     selection: &ProfileSelection,
     fields: &[work_items::WorkItemFieldMetadata],
 ) -> Result<()> {
-    let required = ["Custom.Team", selection.program_field.as_str()];
-    for reference_name in required {
-        let Some(field) = fields
-            .iter()
-            .find(|field| field.reference_name == reference_name)
-        else {
-            return Err(AppError::Config {
-                message: format!(
-                    "validação de metadata: o field fixo {reference_name} não existe no Work Item Type Test Case"
-                ),
-            });
-        };
+    let team = fields
+        .iter()
+        .find(|field| field.reference_name == "Custom.Team")
+        .ok_or_else(|| AppError::Config {
+            message: "validação de metadata: o field fixo Custom.Team não existe no Work Item Type Test Case".to_owned(),
+        })?;
+    for field in std::iter::once(team).chain(find_program_field(selection, fields)) {
         if let Some(field_type) = field.field_type.as_deref()
             && !is_string_field(field_type)
         {
             return Err(AppError::Config {
                 message: format!(
-                    "validação de metadata: o field {reference_name} tem tipo incompatível {}",
-                    field_type
+                    "validação de metadata: o field {} tem tipo incompatível {}",
+                    field.reference_name, field_type
                 ),
             });
         }
@@ -268,7 +281,7 @@ impl ProfileSelection {
 ///
 /// # Errors
 ///
-/// Retorna erro quando há field ausente, perfil repetido, binding sem perfil ou
+/// Retorna erro quando há field inválido, perfil repetido, binding sem perfil ou
 /// mais de um binding para a mesma identidade Azure.
 pub fn validate_config(config: &Config) -> Result<()> {
     let profiles = config.effective_process_profiles();
@@ -277,14 +290,6 @@ pub fn validate_config(config: &Config) -> Result<()> {
         if profile.name.trim().is_empty() {
             return Err(AppError::Config {
                 message: "perfil sem nome na configuração".to_owned(),
-            });
-        }
-        if profile.program_field().is_none() {
-            return Err(AppError::Config {
-                message: format!(
-                    "perfil {} não informa testCard.programField; preencha testCard.programField no perfil",
-                    profile.name
-                ),
             });
         }
         if let Some(program_field) = profile.program_field()
@@ -397,11 +402,7 @@ pub fn select(config: &Config, remote: &RepositoryRemote) -> Result<ProfileSelec
                 remote_label(remote)
             ),
         })?;
-    let Some(program_field) = profile.program_field().map(str::to_owned) else {
-        return Err(AppError::Config {
-            message: format!("perfil {} não informa testCard.programField", profile.name),
-        });
-    };
+    let program_field = profile.program_field().unwrap_or_default().to_owned();
     Ok(ProfileSelection {
         profile,
         program_field,
@@ -582,6 +583,21 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("referenceName"), "{message}");
         assert!(message.contains("`program`"), "{message}");
+    }
+
+    #[test]
+    fn selection_accepts_a_profile_without_a_program_field() {
+        let config = Config {
+            profiles: vec![ProcessProfile {
+                program_field: String::new(),
+                ..profile("Generico")
+            }],
+            default_profile: "Generico".to_owned(),
+            ..Config::default()
+        };
+        let selected = select(&config, &remote("Projeto", "repo")).unwrap();
+        assert_eq!(selected.name(), "Generico");
+        assert!(selected.program_field.is_empty());
     }
 
     #[test]

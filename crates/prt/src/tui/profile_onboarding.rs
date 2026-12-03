@@ -93,7 +93,7 @@ impl Field {
     fn label(self) -> &'static str {
         match self {
             Self::Name => "name",
-            Self::ProgramReference => "campo Azure do programa",
+            Self::ProgramReference => "campo Azure do programa (opcional)",
             Self::AreaPath => "areaPath",
             Self::AssignedTo => "testCard.assignedTo",
             Self::InheritIterationPath => "inheritIterationPath",

@@ -150,7 +150,8 @@ async fn inspect_process_profiles(
         checks.push(fail_check(
             "Perfis de processo",
             format!("{label}: {error}"),
-            "Corrija os perfis/bindings em config.json; informe um testCard.programField válido e uma associação por remote.".to_owned(),
+            "Corrija os perfis/bindings em config.json e mantenha uma associação por remote."
+                .to_owned(),
         ));
         return;
     }
@@ -185,34 +186,22 @@ async fn inspect_process_profiles(
             return;
         }
     };
-    checks.push(ok_check(
-        "Perfil de processo",
+    let profile_detail = if selection.program_field.is_empty() {
+        format!("{label}: {}.", selection.name())
+    } else {
         format!(
             "{label}: {} · {}.",
             selection.name(),
             selection.program_field
-        ),
-    ));
+        )
+    };
+    checks.push(ok_check("Perfil de processo", profile_detail));
     if selection.profile.team.trim().is_empty() {
         checks.push(fail_check(
             "Campos do perfil",
             format!("{label} / {}: Custom.Team está vazio.", selection.name()),
             format!(
                 "Preencha testCard.team no perfil {} em config.json ou no onboarding interativo.",
-                selection.name()
-            ),
-        ));
-    }
-    if selection.profile.program.trim().is_empty() {
-        checks.push(fail_check(
-            "Campos do perfil",
-            format!(
-                "{label} / {}: {} está vazio.",
-                selection.name(),
-                selection.program_field
-            ),
-            format!(
-                "Preencha program no perfil {} em config.json ou no onboarding interativo.",
                 selection.name()
             ),
         ));
@@ -296,19 +285,18 @@ async fn inspect_process_profiles(
     match process_profiles::load_metadata(&client, &remote.project, &selection, &parent_type).await
     {
         Ok(metadata) => {
-            let values_valid = [
-                ("Custom.Team", selection.profile.team.as_str()),
-                (&selection.program_field, selection.profile.program.as_str()),
-            ]
-            .into_iter()
-            .filter_map(|(reference_name, value)| {
-                metadata
-                    .test_case_fields
-                    .iter()
-                    .find(|field| field.reference_name == reference_name)
-                    .map(|field| process_profiles::validate_field_value(field, value))
-            })
-            .all(|result| result.is_ok());
+            let values_valid = metadata
+                .test_case_fields
+                .iter()
+                .find(|field| field.reference_name == "Custom.Team")
+                .map(|field| (field, selection.profile.team.as_str()))
+                .into_iter()
+                .chain(
+                    metadata
+                        .program_field(&selection)
+                        .map(|field| (field, selection.profile.program.as_str())),
+                )
+                .all(|(field, value)| process_profiles::validate_field_value(field, value).is_ok());
             if values_valid {
                 checks.push(ok_check(
                     "Metadata do perfil",

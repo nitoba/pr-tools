@@ -655,9 +655,7 @@ async fn run_test_headless(
     let prep = test_card::prepare_with_profile(options, selected_profile)
         .await
         .map_err(anyhow::Error::new)?;
-    let settings =
-        test_card::TestSettings::from_cli_or_profile(options, &prep.profile, &prep.parent)
-            .map_err(anyhow::Error::new)?;
+    let settings = prep.cli_settings(options).map_err(anyhow::Error::new)?;
 
     let mut created = None;
     if options.create {
@@ -773,12 +771,7 @@ async fn run_test(options: &prt::cli::CliOptions) -> anyhow::Result<()> {
             .await
             .map_err(anyhow::Error::new)?;
         if options.headless.json {
-            let settings = prt::features::test_card::TestSettings::from_cli_or_profile(
-                options,
-                &prep.profile,
-                &prep.parent,
-            )
-            .map_err(anyhow::Error::new)?;
+            let settings = prep.cli_settings(options).map_err(anyhow::Error::new)?;
             println!(
                 "{}",
                 serde_json::json!({
