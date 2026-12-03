@@ -588,7 +588,12 @@ pub fn build_create_patch(input: &TestCaseInput, parent_url: Option<&str>) -> Ve
         let present = value
             .as_ref()
             .is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
-        if present {
+        // A profile whose program field is `Custom.Team` (Check Work) names the field twice; Azure
+        // refuses a patch that updates one field more than once, so the team's value stays.
+        let repeated = ops
+            .iter()
+            .any(|op| op.get("path").and_then(Value::as_str) == Some(path.as_str()));
+        if present && !repeated {
             ops.push(json!({"op": "add", "path": path, "value": value}));
         }
     }
@@ -948,6 +953,29 @@ mod tests {
             .collect();
         assert!(paths.contains(&"/fields/Custom.ProgramasCheckmilk"));
         assert!(!paths.contains(&"/fields/Custom.ProgramasAgrotrace"));
+    }
+
+    #[test]
+    fn program_field_equal_to_team_should_be_sent_once() {
+        let input = TestCaseInput {
+            title: "Card Check Work".to_owned(),
+            team: Some("Web".to_owned()),
+            program: Some("Web".to_owned()),
+            program_field: Some("Custom.Team".to_owned()),
+            ..TestCaseInput::default()
+        };
+        let patch = build_create_patch(&input, None);
+        let team_ops: Vec<&Value> = patch
+            .iter()
+            .filter(|operation| {
+                operation.get("path").and_then(Value::as_str) == Some("/fields/Custom.Team")
+            })
+            .collect();
+        assert_eq!(team_ops.len(), 1);
+        assert_eq!(
+            team_ops[0].get("value").and_then(Value::as_str),
+            Some("Web")
+        );
     }
 
     #[test]
