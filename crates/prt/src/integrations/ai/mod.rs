@@ -62,12 +62,65 @@ pub const REWRITE_INSTRUCTIONS: &str = r"Você é um revisor técnico. Reescreva
 /// JSON por brace-matching, fallback `TÍTULO:` / primeira linha.
 #[must_use]
 pub fn normalize_description(raw: &str, branch: &str) -> PrDescription {
+    normalize_description_with_title_limit(raw, branch, PR_TITLE_MAX_WIDTH)
+}
+
+/// Largura máxima do título de PR (células de terminal).
+pub const PR_TITLE_MAX_WIDTH: usize = 80;
+
+/// Como [`normalize_description`], com outro limite de largura para o título.
+///
+/// O card de teste usa o limite do campo `System.Title` do Azure, não o do PR.
+#[must_use]
+pub fn normalize_description_with_title_limit(
+    raw: &str,
+    branch: &str,
+    title_max_width: usize,
+) -> PrDescription {
     let mut text = strip_think(raw);
     text = strip_fences(&text).into_owned();
-    if let Some(desc) = parse_json_object(&text) {
-        return clean_description(desc, branch);
+    let mut desc = match parse_json_object(&text) {
+        Some(desc) => clean_description(desc, branch),
+        None => fallback_from_text(&text, branch),
+    };
+    desc.title = truncate_title(&desc.title, title_max_width);
+    desc
+}
+
+/// Corta `title` em `max_width` células, no fim da última palavra que cabe.
+///
+/// Conta largura de display, não chars: CJK/emoji ocupam 2 células e
+/// desalinhariam a TUI se contados como 1. Sem espaço antes do limite (uma
+/// palavra só, longa demais), corta no limite.
+#[must_use]
+pub fn truncate_title(title: &str, max_width: usize) -> String {
+    let width: usize = title
+        .chars()
+        .map(|c| UnicodeWidthChar::width(c).unwrap_or(0))
+        .sum();
+    if width <= max_width {
+        return title.to_owned();
     }
-    fallback_from_text(&text, branch)
+    let mut acc = 0usize;
+    let mut cut = 0usize;
+    let mut last_space = None;
+    for (idx, ch) in title.char_indices() {
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if acc + w > max_width {
+            break;
+        }
+        if ch.is_whitespace() {
+            last_space = Some(idx);
+        }
+        acc += w;
+        cut = idx + ch.len_utf8();
+    }
+    let end = last_space.filter(|&space| space > 0).unwrap_or(cut);
+    title[..end]
+        .trim_end_matches(|c: char| {
+            c.is_whitespace() || matches!(c, ',' | ';' | ':' | '-' | '–' | '—')
+        })
+        .to_owned()
 }
 
 fn strip_think(s: &str) -> String {
@@ -201,26 +254,8 @@ fn clean_description(mut d: PrDescription, branch: &str) -> PrDescription {
     if d.title.is_empty() {
         "Atualiza código".clone_into(&mut d.title);
     }
-    // Trunca por largura de display (células de terminal), não por chars:
-    // CJK/emoji ocupam 2 células e desalinhariam a TUI se contados como 1.
-    let title_width: usize = d
-        .title
-        .chars()
-        .map(|c| UnicodeWidthChar::width(c).unwrap_or(0))
-        .sum();
-    if title_width > 80 {
-        let mut acc = 0usize;
-        let mut out = String::new();
-        for ch in d.title.chars() {
-            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if acc + w > 80 {
-                break;
-            }
-            acc += w;
-            out.push(ch);
-        }
-        out.trim().clone_into(&mut d.title);
-    }
+    // O limite de largura do título é aplicado por quem chama
+    // (`normalize_description_with_title_limit`): PR e card de teste têm limites diferentes.
     d.body.replace("---", "").trim().clone_into(&mut d.body);
     // `\n` literais → reais somente se há header/lista.
     if d.body.contains("\\n") && (d.body.contains('#') || d.body.contains("- [")) {
@@ -732,6 +767,44 @@ mod tests {
         let d = normalize_description(raw, "b");
         assert_eq!(d.title, "T");
         assert_eq!(d.body, "B");
+    }
+
+    #[test]
+    fn pr_title_should_stop_at_80_cells_on_a_word_boundary() {
+        let raw = format!(
+            "{{\"title\": \"{}\", \"body\": \"B\"}}",
+            "palavra ".repeat(20).trim()
+        );
+        let d = normalize_description(&raw, "b");
+        assert!(d.title.chars().count() <= 80);
+        assert!(d.title.ends_with("palavra"), "{}", d.title);
+    }
+
+    #[test]
+    fn title_truncation_should_keep_whole_words() {
+        let title = "Oportunidades: troca de aba mantém /check-tenders na URL e preserva busca, filtros e ordenação";
+        assert_eq!(
+            truncate_title(title, 80),
+            "Oportunidades: troca de aba mantém /check-tenders na URL e preserva busca"
+        );
+        assert_eq!(truncate_title(title, 255), title);
+    }
+
+    #[test]
+    fn title_truncation_should_cut_a_single_long_word_at_the_limit() {
+        assert_eq!(truncate_title(&"a".repeat(90), 80), "a".repeat(80));
+    }
+
+    #[test]
+    fn title_truncation_should_count_display_width() {
+        let title = "测试 ".repeat(30);
+        let out = truncate_title(title.trim(), 20);
+        let width: usize = out
+            .chars()
+            .map(|c| UnicodeWidthChar::width(c).unwrap_or(0))
+            .sum();
+        assert!(width <= 20, "{out}");
+        assert!(out.ends_with("测试"));
     }
 
     #[test]
