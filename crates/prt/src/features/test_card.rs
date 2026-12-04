@@ -85,13 +85,18 @@ pub fn parse_examples_count(raw: Option<&str>) -> Result<usize> {
     Ok(usize::try_from(n).unwrap_or_default())
 }
 
+/// Limite do título do card de teste: o `System.Title` do Azure DevOps aceita 255 caracteres.
+///
+/// O prompt pede no máximo 120; o corte só protege contra uma resposta maior.
+pub const TEST_CARD_TITLE_MAX_WIDTH: usize = 255;
+
 /// System prompt do card (texto EXATO de `testCardSystemPrompt` do Dart).
 pub const TEST_CARD_SYSTEM: &str = r#"Você é um analista de QA técnico.
 
 Gere um card de teste em português brasileiro para Azure DevOps com base no Work Item pai, no PR, nas alterações e nos exemplos fornecidos.
 
 Retorne um objeto JSON com exatamente estes campos:
-- "title": título curto, objetivo e testável.
+- "title": título curto, objetivo e testável, com no máximo 120 caracteres.
 - "body": Markdown com estas seções, nesta ordem:
   - ## Objetivo
   - ## Cenário base
@@ -769,7 +774,8 @@ pub fn build_test_card_prompt(
 /// Sem limite de 4000 caracteres (o card não tem o limite do PR) e sem
 /// validação de seções — o formato é contrato do system prompt; a TUI pode
 /// chamar [`validate_card`] antes de criar. A normalização reaproveitada
-/// limita o título a 80 de largura e limpa fences/think.
+/// limita o título a [`TEST_CARD_TITLE_MAX_WIDTH`] de largura, no fim de uma
+/// palavra, e limpa fences/think.
 ///
 /// # Errors
 ///
@@ -780,9 +786,10 @@ pub async fn generate(prep: &TestCardPrep) -> Result<PrDescription> {
     };
     let raw =
         ai::generate_with_fallback(&prep.config, TEST_CARD_SYSTEM, &prep.prompt, report).await?;
-    Ok(ai::normalize_description(
+    Ok(ai::normalize_description_with_title_limit(
         &raw,
         &format!("test-card/{}", prep.parent.id),
+        TEST_CARD_TITLE_MAX_WIDTH,
     ))
 }
 
@@ -2363,6 +2370,7 @@ mod tests {
     fn system_prompt_should_define_card_sections() {
         assert!(TEST_CARD_SYSTEM.contains("analista de QA"));
         assert!(TEST_CARD_SYSTEM.contains("\"title\""));
+        assert!(TEST_CARD_SYSTEM.contains("no máximo 120 caracteres"));
         assert!(TEST_CARD_SYSTEM.contains("## Objetivo"));
         assert!(TEST_CARD_SYSTEM.contains("## Cenário base"));
         assert!(TEST_CARD_SYSTEM.contains("## Checklist de testes"));
